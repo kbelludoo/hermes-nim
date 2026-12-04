@@ -5,10 +5,11 @@ After=network.target
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/home/ubuntu
-ExecStart=/home/ubuntu/hermes-linux-x86_64 --telegram
+WorkingDirectory=/home/ubuntu/hermes-nim
+ExecStart=/home/ubuntu/hermes-nim/hermes-linux-x86_64 --telegram
 Restart=always
 RestartSec=5
+MemoryMax=64M
 StandardOutput=journal
 StandardError=journal
 

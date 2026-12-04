@@ -120,3 +120,18 @@ proc mbvmBuildTool*(dirPath: string = ".", outputFile: string = "codebase.mbvm8k
     return "Successfully indexed codebase into " & outputFile & ":\n" & output.strip()
   except CatchableError as e:
     return "Failed to build mbvm-db: " & e.msg
+
+proc mbvmIngestConversationTool*(transcriptPath: string, outputFile: string = "conversation.mbvmdb"): string =
+  let exe = findMbvmDbExe()
+  if exe.len == 0:
+    return "Error: mbvm-db executable not found."
+  if transcriptPath.len == 0 or not fileExists(transcriptPath):
+    return "Error: transcript file not found: " & transcriptPath
+  try:
+    let cmd = quoteShell(exe) & " ingest-conversation " & quoteShell(transcriptPath) & " -o " & quoteShell(outputFile)
+    let (output, exitCode) = execCmdEx(cmd)
+    if exitCode != 0:
+      return "mbvm-db ingest-conversation error:\n" & output
+    return "Successfully ingested conversation into " & outputFile & ":\n" & output.strip()
+  except CatchableError as e:
+    return "Failed to ingest conversation: " & e.msg
