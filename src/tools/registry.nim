@@ -499,3 +499,65 @@ proc initDefaultTools*(reg: ToolRegistry) =
     handler: proc(args: JsonNode): string =
       return nvidiaModelsTool()
   ))
+
+  # 20. MBVM-DB Smart Context Slice Tool (90-99% Token Reduction)
+  reg.registerTool(ToolDefinition(
+    name: "mbvm_slice",
+    description: "Extract a precise AST/call-graph subgraph slice of a symbol or term from an MBVM database in microseconds (99% token reduction over raw files).",
+    parameters: @[
+      ToolParam(name: "target_path", paramType: "string", description: "Path to .mbvm8k2 / .mbvmdb database or source directory", required: true),
+      ToolParam(name: "symbol", paramType: "string", description: "Symbol or term name to slice", required: true),
+      ToolParam(name: "depth", paramType: "integer", description: "Call graph traversal depth (default 1)", required: false)
+    ],
+    isPython: false,
+    handler: proc(args: JsonNode): string =
+      let tp = args.getOrDefault("target_path").getStr(".")
+      let sym = args.getOrDefault("symbol").getStr("")
+      let depth = args.getOrDefault("depth").getInt(1)
+      return mbvmSliceTool(tp, sym, depth)
+  ))
+
+  # 21. MBVM-DB Slice Budget Tool
+  reg.registerTool(ToolDefinition(
+    name: "mbvm_slice_budget",
+    description: "Extract an AST/call-graph slice respecting a strict maximum token ceiling.",
+    parameters: @[
+      ToolParam(name: "target_path", paramType: "string", description: "Path to .mbvm8k2 / .mbvmdb database or source directory", required: true),
+      ToolParam(name: "symbol", paramType: "string", description: "Symbol name to slice", required: true),
+      ToolParam(name: "budget_tokens", paramType: "integer", description: "Maximum token budget (default 500)", required: false)
+    ],
+    isPython: false,
+    handler: proc(args: JsonNode): string =
+      let tp = args.getOrDefault("target_path").getStr(".")
+      let sym = args.getOrDefault("symbol").getStr("")
+      let budget = args.getOrDefault("budget_tokens").getInt(500)
+      return mbvmSliceBudgetTool(tp, sym, budget)
+  ))
+
+  # 22. MBVM-DB Inspect Tool
+  reg.registerTool(ToolDefinition(
+    name: "mbvm_inspect",
+    description: "Inspect header, section index, symbol count, and CRC32 integrity of an MBVM database.",
+    parameters: @[
+      ToolParam(name: "target_path", paramType: "string", description: "Path to .mbvm8k2 / .mbvmdb file (default 'codebase.mbvm8k2')", required: false)
+    ],
+    isPython: false,
+    handler: proc(args: JsonNode): string =
+      let tp = args.getOrDefault("target_path").getStr("")
+      return mbvmInspectTool(tp)
+  ))
+
+  # 23. MBVM-DB Build / Index Tool
+  reg.registerTool(ToolDefinition(
+    name: "mbvm_build",
+    description: "Index and compile an entire codebase directory into a fast binary MBVM database.",
+    parameters: @[
+      ToolParam(name: "dir_path", paramType: "string", description: "Directory to ingest (default '.')", required: false),
+      ToolParam(name: "output_file", paramType: "string", description: "Target database output path (default 'codebase.mbvm8k2')", required: false)
+    ],
+    isPython: false,
+    handler: proc(args: JsonNode): string =
+      let dp = args.getOrDefault("dir_path").getStr(".")
+      let ofile = args.getOrDefault("output_file").getStr("codebase.mbvm8k2")
+      return mbvmBuildTool(dp, ofile)
+  ))
