@@ -38,6 +38,7 @@ type
     pythonPath*: string
     maxMemoryMB*: float
     yoloMode*: bool
+    allowPython*: bool  ## Exception only: user-approved Python use. Default false (Nim always).
 
   LLMResponse* = object
     content*: string

@@ -122,6 +122,12 @@ proc loadTelegramCredentials*(): tuple[token, chatId: string] =
 
 const routerBaseUrl* = "http://127.0.0.1:20128/v1"
 
+const nimAlwaysRule* = "Language rule (user directive, 2026-12-28): always use Nim and " &
+  "Hermes native tools for every task. Never use Python, execute_python or " &
+  "python_worker, and never write Python scripts as a workaround. The only " &
+  "exception is when the user explicitly approves Python for that task after " &
+  "a proven impossibility in Nim; that exception is enabled with --allow-python."
+
 proc providerEnvironment(hermesHome: string): Table[string, string] =
   var envTable = initTable[string, string]()
 
@@ -161,7 +167,8 @@ proc providerEnvironment(hermesHome: string): Table[string, string] =
 
 proc resolveConfig*(envTable: Table[string, string], hasOpenCode: bool,
                     customModel = "", customApiKey = "", customBaseUrl = "",
-                    useOpenCode = false, useRouter = false): AgentConfig =
+                    useOpenCode = false, useRouter = false,
+                    allowPython = false): AgentConfig =
   let hermesHome = getHermesHome()
   var apiKey = customApiKey
   var baseUrl = customBaseUrl
@@ -257,14 +264,17 @@ proc resolveConfig*(envTable: Table[string, string], hasOpenCode: bool,
     hermesHome: hermesHome,
     pythonPath: findPythonExecutable(),
     maxMemoryMB: 50.0, # Strict 50MB ceiling requirement
-    yoloMode: false
+    yoloMode: false,
+    allowPython: allowPython
   )
 
 proc loadConfig*(customModel = "", customApiKey = "", customBaseUrl = "",
-                 useOpenCode = false, useRouter = false): AgentConfig =
+                 useOpenCode = false, useRouter = false,
+                 allowPython = false): AgentConfig =
   var env: Table[string, string]
   if not useRouter:
     env = providerEnvironment(getHermesHome())
   let detect = not useRouter and customModel.len == 0 and customBaseUrl.len == 0
   result = resolveConfig(env, detect and isOpenCodeInstalled(), customModel,
-                         customApiKey, customBaseUrl, useOpenCode, useRouter)
+                         customApiKey, customBaseUrl, useOpenCode, useRouter,
+                         allowPython)

@@ -90,7 +90,7 @@ Projetado especificamente para operar com consumo de memória ultra-baixo: **est
 - **`cron_list`**: Lista tarefas cron ativas.
 - **`cron_remove`**: Remove uma tarefa cron agendada.
 - **`delegate_task`**: Dispara um subagente isolado para tarefas complexas.
-- **`execute_python`**: Executa código Python via micro-worker transiente (0 MB residente).
+- **`execute_python`**: **Desligado por padrão** (diretriz do usuário: sempre Nim e ferramentas nativas). Só é registrado com a exceção explicitamente aprovada `--allow-python`, para impossibilidade provada em Nim; sem a flag, a ferramenta nem aparece para o modelo, chamada direta é recusada, Python pelo terminal é bloqueado e `--eval-py` exige a mesma flag.
 
 ---
 
