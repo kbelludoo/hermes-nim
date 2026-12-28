@@ -1,20 +1,37 @@
-import std/[httpclient, json, strutils, os]
+import std/[httpclient, json, strutils, os, uri]
 import types
 import tools/opencode
 
 type
+  Transport* = proc(client: HttpClient, url: string, verb: HttpMethod,
+                    payload: string): tuple[code: HttpCode, body: string]
   LLMClient* = ref object
     config*: AgentConfig
     httpClient*: HttpClient
 
+const localAttempts* = 1
+
+proc sendRequest(client: HttpClient, url: string, verb: HttpMethod,
+                 payload: string): tuple[code: HttpCode, body: string] =
+  let response = client.request(url, httpMethod = verb, body = payload)
+  result = (response.code, response.body)
+
+func isLocalHttp(url: string): bool =
+  let target = parseUri(url)
+  target.scheme == "http" and target.hostname == "127.0.0.1"
+
 proc newLLMClient*(config: AgentConfig): LLMClient =
   new(result)
   result.config = config
-  result.httpClient = newHttpClient(timeout = 120_000)
+  if isLocalHttp(config.baseUrl):
+    result.httpClient = newHttpClient(timeout = 30_000, maxRedirects = 0)
+  else:
+    result.httpClient = newHttpClient(timeout = 120_000)
 
-proc createChatCompletion*(client: LLMClient, messages: seq[Message], tools: seq[JsonNode] = @[]): LLMResponse =
+proc createChatCompletion*(client: LLMClient, messages: seq[Message], tools: seq[JsonNode] = @[],
+                           transport: Transport = sendRequest): LLMResponse =
   # OpenCode Headless Execution Seam
-  if client.config.baseUrl == "opencode" or isOpenCodeModel(client.config.model):
+  if client.config.baseUrl == "opencode":
     let prompt = formatConversationForPrompt(messages, tools)
     let rawOutput = queryOpenCode(client.config.model, prompt)
 
@@ -65,7 +82,8 @@ proc createChatCompletion*(client: LLMClient, messages: seq[Message], tools: seq
     headers["Authorization"] = "Bearer " & client.config.apiKey
 
   # Retry loop with exponential backoff for rate limits or transient errors
-  var retries = 3
+  let local = isLocalHttp(endpoint)
+  var retries = if local: localAttempts - 1 else: 3
   var delayMs = 1000
   var rawResponse = ""
   var statusCode = Http200
@@ -73,7 +91,7 @@ proc createChatCompletion*(client: LLMClient, messages: seq[Message], tools: seq
   while retries >= 0:
     try:
       client.httpClient.headers = headers
-      let resp = client.httpClient.request(endpoint, httpMethod = HttpPost, body = payload)
+      let resp = transport(client.httpClient, endpoint, HttpPost, payload)
       statusCode = resp.code
       rawResponse = resp.body
 
@@ -89,6 +107,12 @@ proc createChatCompletion*(client: LLMClient, messages: seq[Message], tools: seq
         raise newException(IOError, "API error (" & $resp.code & "): " & rawResponse)
     except CatchableError as e:
       if retries == 0:
+        if local:
+          let target = parseUri(endpoint)
+          let address = "http://127.0.0.1" & (if target.port.len > 0: ":" & target.port else: "")
+          let reason = if statusCode != Http200: $statusCode else: "connection failed"
+          raise newException(IOError, "POST " & address & target.path & " failed (" &
+            reason & ", " & $localAttempts & " attempt)")
         raise e
       sleep(delayMs)
       delayMs *= 2

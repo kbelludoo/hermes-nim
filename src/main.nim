@@ -14,6 +14,7 @@ Options:
   -m, --model <name>          Override model name (e.g. gpt-4o-mini, google/gemini-2.5-flash)
   -k, --key <api_key>         Override LLM API Key
   -u, --url <endpoint>        Override OpenAI-compatible base URL
+  --router                    Use local 9router-nim (http://127.0.0.1:20128/v1, model free, no key)
   --opencode                  Use OpenCode headless AI models (Gemini, DeepSeek, etc. without API keys)
   --opencode-model <model>    Select specific OpenCode model (e.g. google/gemini-2.5-flash)
   --list-opencode-models      List all AI models available through local OpenCode
@@ -54,6 +55,7 @@ proc main() =
   var installSkillId = ""
   var uninstallSkillId = ""
   var useOpenCodeFlag = false
+  var useRouter = false
   var yoloFlag = false
   var sliceDb = ""
   var sliceSymbol = ""
@@ -66,7 +68,7 @@ proc main() =
     of cmdShortOption, cmdLongOption:
       let k = p.key.toLowerAscii()
       var v = p.val
-      if v.len == 0 and k notin ["stats", "t", "telegram", "yolo", "list-sessions", "opencode", "list-opencode-models", "nvidia", "list-nvidia-models", "list-community-skills", "h", "help"]:
+      if v.len == 0 and k notin ["stats", "t", "telegram", "yolo", "list-sessions", "router", "opencode", "list-opencode-models", "nvidia", "list-nvidia-models", "list-community-skills", "h", "help"]:
         p.next()
         if p.kind == cmdArgument:
           v = p.key
@@ -80,6 +82,8 @@ proc main() =
         keyOverride = v
       of "u", "url":
         urlOverride = v
+      of "router":
+        useRouter = true
       of "opencode":
         useOpenCodeFlag = true
       of "opencode-model":
@@ -145,13 +149,16 @@ proc main() =
       echo "  • " & m
     quit(0)
 
+  if useRouter and (useOpenCodeFlag or useNvidiaFlag or
+                    urlOverride == "opencode" or keyOverride.len > 0):
+    quit("--router cannot be combined with OpenCode, NVIDIA or --key", 1)
   if useNvidiaFlag:
     if modelOverride.len == 0:
       modelOverride = DefaultNvidiaModel
     urlOverride = DefaultNvidiaBaseUrl
     keyOverride = getNvidiaApiKey()
 
-  var cfg = loadConfig(modelOverride, keyOverride, urlOverride, useOpenCode = useOpenCodeFlag)
+  var cfg = loadConfig(modelOverride, keyOverride, urlOverride, useOpenCodeFlag, useRouter)
   if yoloFlag:
     cfg.yoloMode = true
 

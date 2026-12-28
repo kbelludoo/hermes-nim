@@ -120,8 +120,9 @@ proc loadTelegramCredentials*(): tuple[token, chatId: string] =
         discard
   return ("", "")
 
-proc loadConfig*(customModel: string = "", customApiKey: string = "", customBaseUrl: string = "", useOpenCode: bool = false): AgentConfig =
-  let hermesHome = getHermesHome()
+const routerBaseUrl* = "http://127.0.0.1:20128/v1"
+
+proc providerEnvironment(hermesHome: string): Table[string, string] =
   var envTable = initTable[string, string]()
 
   # 1. Load from HERMES_HOME/.env
@@ -156,18 +157,31 @@ proc loadConfig*(customModel: string = "", customApiKey: string = "", customBase
     if v.len > 0:
       envTable[key] = v
 
+  result = envTable
+
+proc resolveConfig*(envTable: Table[string, string], hasOpenCode: bool,
+                    customModel = "", customApiKey = "", customBaseUrl = "",
+                    useOpenCode = false, useRouter = false): AgentConfig =
+  let hermesHome = getHermesHome()
   var apiKey = customApiKey
   var baseUrl = customBaseUrl
   var model = customModel
 
   # Determine Provider and BaseURL
-  let hasOpenCode = isOpenCodeInstalled()
-  if (useOpenCode or baseUrl == "opencode") or (hasOpenCode and (isOpenCodeModel(model) or (envTable.hasKey("OPENCODE_MODEL") and not envTable.hasKey("NVIDIA_API_KEY") and not envTable.hasKey("MISTRAL_API_KEY") and not envTable.hasKey("OPENAI_API_KEY") and not envTable.hasKey("OPENROUTER_API_KEY")))):
+  let autoOpenCode = hasOpenCode and baseUrl.len == 0 and model.len == 0 and
+    apiKey.len == 0 and "OPENCODE_MODEL" in envTable and
+    "NVIDIA_API_KEY" notin envTable and "MISTRAL_API_KEY" notin envTable and
+    "OPENAI_API_KEY" notin envTable and "OPENROUTER_API_KEY" notin envTable
+  if useRouter:
+    if baseUrl.len == 0: baseUrl = routerBaseUrl
+    if model.len == 0: model = "free"
+    apiKey = ""
+  elif useOpenCode or baseUrl == "opencode" or autoOpenCode:
     baseUrl = "opencode"
     apiKey = "opencode-local"
-    if model.len == 0 or not isOpenCodeModel(model):
+    if model.len == 0:
       model = envTable.getOrDefault("OPENCODE_MODEL", "google/gemini-2.5-flash")
-  elif isNvidiaModel(model) and envTable.hasKey("NVIDIA_API_KEY"):
+  elif baseUrl.len == 0 and isNvidiaModel(model) and envTable.hasKey("NVIDIA_API_KEY"):
     baseUrl = envTable.getOrDefault("NVIDIA_BASE_URL", DefaultNvidiaBaseUrl)
     apiKey = envTable["NVIDIA_API_KEY"]
   elif apiKey.len == 0:
@@ -222,8 +236,10 @@ proc loadConfig*(customModel: string = "", customApiKey: string = "", customBase
     else:
       # Fallback defaults
       apiKey = envTable.getOrDefault("OPENAI_API_KEY", "")
-      baseUrl = envTable.getOrDefault("OPENAI_BASE_URL", "https://api.openai.com/v1")
-      model = envTable.getOrDefault("HERMES_MODEL", envTable.getOrDefault("LLM_MODEL", "gpt-4o-mini"))
+      if baseUrl.len == 0:
+        baseUrl = envTable.getOrDefault("OPENAI_BASE_URL", "https://api.openai.com/v1")
+      if model.len == 0:
+        model = envTable.getOrDefault("HERMES_MODEL", envTable.getOrDefault("LLM_MODEL", "gpt-4o-mini"))
 
   if baseUrl.len == 0:
     baseUrl = "https://api.openai.com/v1"
@@ -243,3 +259,12 @@ proc loadConfig*(customModel: string = "", customApiKey: string = "", customBase
     maxMemoryMB: 50.0, # Strict 50MB ceiling requirement
     yoloMode: false
   )
+
+proc loadConfig*(customModel = "", customApiKey = "", customBaseUrl = "",
+                 useOpenCode = false, useRouter = false): AgentConfig =
+  var env: Table[string, string]
+  if not useRouter:
+    env = providerEnvironment(getHermesHome())
+  let detect = not useRouter and customModel.len == 0 and customBaseUrl.len == 0
+  result = resolveConfig(env, detect and isOpenCodeInstalled(), customModel,
+                         customApiKey, customBaseUrl, useOpenCode, useRouter)
