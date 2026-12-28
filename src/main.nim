@@ -28,6 +28,7 @@ Options:
   -t, --telegram              Run as interactive Telegram Bot Gateway daemon
   -r, --resume [id|last]      Resume a previous saved session
   --list-sessions             List all saved conversation sessions
+  --search-sessions "term"    Search messages in up to 20 recent sessions
   --yolo                      Auto-approve all terminal commands without confirmation
   --allow-python              EXCEPTION ONLY: enable execute_python/python_worker.
                               Default is Nim always; use only when the user
@@ -51,6 +52,7 @@ proc main() =
   var showStatsOnly = false
   var runTelegram = false
   var listSessionsOnly = false
+  var searchTerm = ""
   var listOpenCodeOnly = false
   var listNvidiaOnly = false
   var useNvidiaFlag = false
@@ -115,6 +117,9 @@ proc main() =
         runTelegram = true
       of "r", "resume":
         resumeId = if v.len > 0: v else: "last"
+      of "search-sessions":
+        searchTerm = v.strip()
+        if searchTerm.len == 0: quit("--search-sessions requires a search term", 1)
       of "list-sessions":
         listSessionsOnly = true
       of "yolo":
@@ -143,6 +148,11 @@ proc main() =
         prompt = p.key
       else:
         prompt &= " " & p.key
+
+  if searchTerm.len > 0:
+    for hit in searchSessions(getHermesHome(), searchTerm):
+      echo hit.id, "  ", hit.updated, "  ", hit.snippet
+    quit(0)
 
   if showStatsOnly:
     let memMB = getResidentMemoryMB()
