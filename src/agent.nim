@@ -1,5 +1,5 @@
-import std/[os, times]
-import types, utils, llm_client, memory, skills, cron, sessions, subagent, mbvm_native
+import std/[os, times, strutils]
+import types, utils, config, llm_client, memory, skills, cron, sessions, subagent, mbvm_native
 import tools/registry
 
 type
@@ -50,7 +50,8 @@ proc newAIAgent*(config: AgentConfig, existingSessionId: string = "", initialMes
     skillReg = result.skillRegistry,
     cronSched = result.cronScheduler,
     hermesHome = config.hermesHome,
-    yoloMode = config.yoloMode
+    yoloMode = config.yoloMode,
+    allowPython = config.allowPython
   )
   result.registry.initDefaultTools()
 
@@ -59,10 +60,38 @@ proc newAIAgent*(config: AgentConfig, existingSessionId: string = "", initialMes
 
   if initialMessages.len > 0:
     result.messages = initialMessages
+    var hasNimRule = false
+    var hasExceptionNote = false
+    for m in result.messages:
+      if m.role == "system" and "always use Nim" in m.content:
+        hasNimRule = true
+      if m.role == "system" and "Exception active for this session" in m.content:
+        hasExceptionNote = true
+    if not hasNimRule:
+      result.messages.insert(Message(role: "system", content: nimAlwaysRule), 0)
+    if not config.allowPython and hasExceptionNote:
+      # Strip only the exception sentence; keep the rest of the system
+      # prompt (SOUL, Nim rule, memory, skills) intact on resume.
+      for i in 0 ..< result.messages.len:
+        if result.messages[i].role == "system" and
+           "Exception active for this session" in result.messages[i].content:
+          result.messages[i].content = result.messages[i].content.replace(
+            "\nException active for this session: the user explicitly " &
+            "approved Python with --allow-python for this task only.", "")
+          result.messages[i].content = result.messages[i].content.replace(
+            "Exception active for this session: the user explicitly " &
+            "approved Python with --allow-python for this task only.", "")
+    if config.allowPython and not hasExceptionNote:
+      result.messages.insert(Message(role: "system", content:
+        "Exception active for this session: the user explicitly approved " &
+        "Python with --allow-python for this task only."), 0)
   else:
     result.messages = @[]
     # Build initial system message with SOUL, memory, and skills overview
-    var sysPrompt = config.systemPrompt
+    var sysPrompt = config.systemPrompt & "\n\n" & nimAlwaysRule
+    if config.allowPython:
+      sysPrompt &= "\nException active for this session: the user explicitly " &
+        "approved Python with --allow-python for this task only."
     
     let recalledMem = result.memoryStore.recall("")
     if recalledMem.len > 0 and recalledMem != "No memories stored yet.":
@@ -84,7 +113,8 @@ proc newAIAgent*(config: AgentConfig, existingSessionId: string = "", initialMes
     if modelOverride.len > 0:
       subCfg.model = modelOverride
     subCfg.maxTurns = 10
-    subCfg.systemPrompt = "You are a focused subagent assistant. Complete the given task thoroughly and return a clear, structured summary report."
+    subCfg.allowPython = baseCfg.allowPython
+    subCfg.systemPrompt = "You are a focused subagent assistant. Complete the given task thoroughly and return a clear, structured summary report. " & nimAlwaysRule
     let subAg = newAIAgent(subCfg)
     return subAg.runConversation(task)
   )

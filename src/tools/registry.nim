@@ -13,10 +13,12 @@ type
     cronScheduler*: CronScheduler
     hermesHome*: string
     yoloMode*: bool
+    allowPython*: bool
 
 proc newToolRegistry*(memStore: MemoryStore, pythonExe: string, workerScript: string,
                       rustBrowserExe: string = "", skillReg: SkillRegistry = nil,
-                      cronSched: CronScheduler = nil, hermesHome: string = "", yoloMode: bool = true): ToolRegistry =
+                      cronSched: CronScheduler = nil, hermesHome: string = "", yoloMode: bool = true,
+                      allowPython: bool = false): ToolRegistry =
   new(result)
   result.tools = initTable[string, ToolDefinition]()
   result.memoryStore = memStore
@@ -27,6 +29,45 @@ proc newToolRegistry*(memStore: MemoryStore, pythonExe: string, workerScript: st
   result.cronScheduler = cronSched
   result.hermesHome = hermesHome
   result.yoloMode = yoloMode
+  result.allowPython = allowPython
+
+proc invokesPython*(command: string): bool =
+  ## True when a shell command mentions the Python interpreter, a .py/.pyw
+  ## script, a Python package runner, or the --allow-python exception flag
+  ## anywhere in the command. Deliberately strict (Nim always): wrappers
+  ## like `bash -c`, `env`, `$(...)` or relaunching Hermes with the flag
+  ## must not bypass the lock, so every token is scanned, not just the first.
+  # Scan the raw command and a de-quoted/de-escaped copy, so shell
+  # concatenation like pyt''hon3 or --allow\-python cannot slip through.
+  # Shell expansion can assemble forbidden words from fragments
+  # (a=pyt; b=hon3; $a$b), so expansion syntax itself is refused while
+  # the lock is on. Native tools cover the legitimate uses.
+  if '$' in command or '%' in command:
+    return true
+  var lowered = command.toLowerAscii()
+  var dequoted = ""
+  for c in lowered:
+    if c notin {'\'', '"', '\\'}:
+      dequoted.add(c)
+  lowered &= " " & dequoted
+  if "--allow-python" in lowered or "--eval-py" in lowered:
+    return true
+  for rawToken in lowered.split(
+      {' ', '\t', '\n', ';', '&', '|', '(', ')', '$', '`', '"', '\'', '=', '<', '>'}):
+    var token = rawToken.strip(chars = {',', ':'})
+    if token.len == 0:
+      continue
+    let slash = max(token.rfind('/'), token.rfind('\\'))
+    if slash >= 0:
+      token = token[(slash + 1) .. ^1]
+    if token in ["py", "py.exe", "pyw", "pyw.exe", "uv", "uv.exe", "uvx",
+                 "uvx.exe", "pipx", "pipx.exe", "cpython", "micropython",
+                 "graalpy"] or
+       token.startsWith("python") or token.startsWith("pypy") or
+       token.startsWith("ipython") or token.startsWith("pip") or
+       token.endsWith(".py") or token.endsWith(".pyw"):
+      return true
+  return false
 
 proc registerTool*(reg: ToolRegistry, def: ToolDefinition) =
   reg.tools[def.name] = def
@@ -37,6 +78,10 @@ proc getOpenAIToolsSchema*(reg: ToolRegistry): seq[JsonNode] =
     result.add(def.toolToJsonSchema())
 
 proc executeTool*(reg: ToolRegistry, name: string, argsJsonStr: string): string =
+  if name == "execute_python" and not reg.allowPython:
+    return "Error: execute_python is disabled. User directive: always use Nim " &
+      "and native tools. Python is only allowed as an explicitly approved " &
+      "exception via --allow-python."
   if not reg.tools.hasKey(name):
     return "Error: Unknown tool '" & name & "'."
     
@@ -56,6 +101,7 @@ proc executeTool*(reg: ToolRegistry, name: string, argsJsonStr: string): string 
 proc initDefaultTools*(reg: ToolRegistry) =
   # 1. terminal / bash
   let isYolo = reg.yoloMode
+  let allowPy = reg.allowPython
   reg.registerTool(ToolDefinition(
     name: "terminal",
     description: "Execute a command in the local shell/terminal. Use this for running build scripts, system commands, git, tests, etc.",
@@ -67,6 +113,10 @@ proc initDefaultTools*(reg: ToolRegistry) =
     handler: proc(args: JsonNode): string =
       let cmd = args.getOrDefault("command").getStr("")
       let wd = args.getOrDefault("working_dir").getStr("")
+      if not allowPy and invokesPython(cmd):
+        return "Error: Python via terminal is disabled. User directive: " &
+          "always use Nim and native tools. Python requires the explicitly " &
+          "approved exception: --allow-python."
       return execTerminal(cmd, wd, isYolo)
   ))
 
@@ -189,29 +239,31 @@ proc initDefaultTools*(reg: ToolRegistry) =
       return mem.recall(query)
   ))
 
-  # 10. execute_python (Ultra-lean Python Bridge: runs strictly in isolated subprocess, <12MB transient RAM)
-  let pyExe = reg.pythonExe
-  let wScript = reg.workerScript
-  reg.registerTool(ToolDefinition(
-    name: "execute_python",
-    description: "Execute Python code or scripts via an ultra-lightweight transient runner (<12MB RAM). Use this when Python calculation, scripting, or Python library execution is strictly required.",
-    parameters: @[
-      ToolParam(name: "code", paramType: "string", description: "Python code to execute", required: false),
-      ToolParam(name: "script", paramType: "string", description: "Optional path to a python script file", required: false),
-      ToolParam(name: "args", paramType: "object", description: "Optional arguments dict passed into the script/code", required: false)
-    ],
-    isPython: true,
-    handler: proc(args: JsonNode): string =
-      let code = args.getOrDefault("code").getStr("")
-      let script = args.getOrDefault("script").getStr("")
-      let pargs = args.getOrDefault("args")
-      if script.len > 0:
-        return runPythonScript(pyExe, wScript, script, pargs)
-      elif code.len > 0:
-        return runPythonCode(pyExe, wScript, code, pargs)
-      else:
-        return "Error: Neither 'code' nor 'script' was provided to execute_python."
-  ))
+  # 10. execute_python: DISABLED by default (user directive: Nim always).
+  # Only registered as an explicitly approved exception via --allow-python.
+  if reg.allowPython:
+    let pyExe = reg.pythonExe
+    let wScript = reg.workerScript
+    reg.registerTool(ToolDefinition(
+      name: "execute_python",
+      description: "Execute Python code or scripts via an ultra-lightweight transient runner (<12MB RAM). Use this when Python calculation, scripting, or Python library execution is strictly required.",
+      parameters: @[
+        ToolParam(name: "code", paramType: "string", description: "Python code to execute", required: false),
+        ToolParam(name: "script", paramType: "string", description: "Optional path to a python script file", required: false),
+        ToolParam(name: "args", paramType: "object", description: "Optional arguments dict passed into the script/code", required: false)
+      ],
+      isPython: true,
+      handler: proc(args: JsonNode): string =
+        let code = args.getOrDefault("code").getStr("")
+        let script = args.getOrDefault("script").getStr("")
+        let pargs = args.getOrDefault("args")
+        if script.len > 0:
+          return runPythonScript(pyExe, wScript, script, pargs)
+        elif code.len > 0:
+          return runPythonCode(pyExe, wScript, code, pargs)
+        else:
+          return "Error: Neither 'code' nor 'script' was provided to execute_python."
+    ))
 
   # 11. AI Rust Browser Tools (Ultra-lightweight headless browser, ~4-10MB RAM)
   let bExe = reg.rustBrowserExe

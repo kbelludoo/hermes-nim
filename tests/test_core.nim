@@ -111,12 +111,16 @@ suite "Hermes Nim Full Parity & MBVM-DB Tests":
     let sReg = newSkillRegistry(tempHome)
     let cSched = newCronScheduler()
 
-    let reg = newToolRegistry(store, pyExe, wScript, bExe, sReg, cSched, hermesHome = tempHome, yoloMode = true)
+    # Explicit exception: this count includes execute_python, which is
+    # disabled by default (Nim always) and only registered with allowPython.
+    let reg = newToolRegistry(store, pyExe, wScript, bExe, sReg, cSched, hermesHome = tempHome, yoloMode = true, allowPython = true)
     reg.initDefaultTools()
 
     let schemas = reg.getOpenAIToolsSchema()
     echo "  [Test] Total Registered Tools: ", schemas.len
-    check schemas.len >= 32 # 9 native + 5 browser + 4 mbvm + 4 skills + 3 cron + 1 subagent + 2 opencode + 2 skills community + 2 nvidia
+    # 27 without the optional Rust browser binary, 32 with it (5 browser tools).
+    let expectedTools = if bExe.len > 0: 32 else: 27
+    check schemas.len == expectedTools
 
     let memFinal = getResidentMemoryMB()
     echo "  [Test] Final Resident RAM: ", memFinal, " MB"

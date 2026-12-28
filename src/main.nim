@@ -29,8 +29,12 @@ Options:
   -r, --resume [id|last]      Resume a previous saved session
   --list-sessions             List all saved conversation sessions
   --yolo                      Auto-approve all terminal commands without confirmation
+  --allow-python              EXCEPTION ONLY: enable execute_python/python_worker.
+                              Default is Nim always; use only when the user
+                              explicitly approves Python after proven impossibility.
   --slice <db> <symbol>       Extract an MBVM-DB code slice directly and exit
   --eval-py <code>            Run Python code via the lean micro-worker and exit
+                              (requires --allow-python)
   --stats                     Show current process memory footprint
   -h, --help                  Show this help message
 
@@ -57,6 +61,7 @@ proc main() =
   var useOpenCodeFlag = false
   var useRouter = false
   var yoloFlag = false
+  var allowPythonFlag = false
   var sliceDb = ""
   var sliceSymbol = ""
 
@@ -68,7 +73,7 @@ proc main() =
     of cmdShortOption, cmdLongOption:
       let k = p.key.toLowerAscii()
       var v = p.val
-      if v.len == 0 and k notin ["stats", "t", "telegram", "yolo", "list-sessions", "router", "opencode", "list-opencode-models", "nvidia", "list-nvidia-models", "list-community-skills", "h", "help"]:
+      if v.len == 0 and k notin ["stats", "t", "telegram", "yolo", "allow-python", "list-sessions", "router", "opencode", "list-opencode-models", "nvidia", "list-nvidia-models", "list-community-skills", "h", "help"]:
         p.next()
         if p.kind == cmdArgument:
           v = p.key
@@ -114,6 +119,15 @@ proc main() =
         listSessionsOnly = true
       of "yolo":
         yoloFlag = true
+      of "allow-python":
+        case v.toLowerAscii()
+        of "", "true", "1", "yes":
+          allowPythonFlag = true
+        of "false", "0", "no":
+          allowPythonFlag = false
+        else:
+          echo "Unknown value for --allow-python: ", v
+          quit(1)
       of "eval-py":
         evalPy = v
       of "stats":
@@ -158,7 +172,7 @@ proc main() =
     urlOverride = DefaultNvidiaBaseUrl
     keyOverride = getNvidiaApiKey()
 
-  var cfg = loadConfig(modelOverride, keyOverride, urlOverride, useOpenCodeFlag, useRouter)
+  var cfg = loadConfig(modelOverride, keyOverride, urlOverride, useOpenCodeFlag, useRouter, allowPythonFlag)
   if yoloFlag:
     cfg.yoloMode = true
 
@@ -211,6 +225,9 @@ proc main() =
     quit(0)
 
   if evalPy.len > 0:
+    if not allowPythonFlag:
+      quit("--eval-py is disabled by default (Nim always). " &
+           "Python requires the explicitly approved exception: --allow-python", 1)
     let appDir = getAppDir()
     var wScript = appDir / ".." / "python_worker" / "tool_runner.py"
     if not fileExists(wScript):
