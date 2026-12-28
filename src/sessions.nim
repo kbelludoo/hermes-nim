@@ -1,13 +1,6 @@
-import std/[os, json, times, strutils]
-import types
-
-type
-  SessionInfo* = object
-    id*: string
-    created*: string
-    updated*: string
-    preview*: string
-    messageCount*: int
+import std/[os, json, times, strutils, algorithm]
+import types, state_store
+export SessionInfo, SearchHit
 
 proc getSessionsDir*(hermesHome: string): string =
   result = hermesHome / "sessions"
@@ -24,7 +17,8 @@ proc saveSession*(hermesHome: string, sessionId: string, messages: seq[Message])
 
   var root = newJObject()
   root["id"] = %sessionId
-  root["updated"] = %($now())
+  let updated = now().format("yyyy-MM-dd'T'HH:mm:ss.fffffffffzzz")
+  root["updated"] = %updated
   root["messages"] = arr
   
   try:
@@ -32,6 +26,8 @@ proc saveSession*(hermesHome: string, sessionId: string, messages: seq[Message])
     writeFile(sDir / "last_session.txt", sessionId)
   except CatchableError:
     discard
+
+  discard writeSession(hermesHome, sessionId, updated, messages)
 
 proc loadSession*(hermesHome: string, targetId: string): tuple[found: bool, id: string, messages: seq[Message]] =
   let sDir = getSessionsDir(hermesHome)
@@ -44,29 +40,21 @@ proc loadSession*(hermesHome: string, targetId: string): tuple[found: bool, id: 
       except CatchableError:
         discard
         
+  let stored = readSession(hermesHome, realId)
+  if stored.ok and stored.data.found: return stored.data
   let sFile = sDir / (realId & ".json")
   if not fileExists(sFile):
     return (false, "", @[])
 
   try:
     let parsed = parseJson(readFile(sFile))
-    var msgs: seq[Message] = @[]
-    if parsed.hasKey("messages") and parsed["messages"].kind == JArray:
-      for mNode in parsed["messages"]:
-        var m: Message
-        m.role = mNode.getOrDefault("role").getStr("user")
-        if mNode.hasKey("content") and mNode["content"].kind == JString:
-          m.content = mNode["content"].getStr()
-        if mNode.hasKey("tool_call_id"):
-          m.toolCallId = mNode["tool_call_id"].getStr()
-        if mNode.hasKey("name"):
-          m.name = mNode["name"].getStr()
-        msgs.add(m)
-    return (true, realId, msgs)
+    return (true, realId, decodeMessages(parsed))
   except CatchableError:
     return (false, "", @[])
 
 proc listSessions*(hermesHome: string): seq[SessionInfo] =
+  let stored = listStored(hermesHome)
+  if stored.ok: return stored.data
   result = @[]
   let sDir = getSessionsDir(hermesHome)
   if not dirExists(sDir): return
@@ -75,6 +63,7 @@ proc listSessions*(hermesHome: string): seq[SessionInfo] =
     if kind == pcFile and path.endsWith(".json"):
       try:
         let parsed = parseJson(readFile(path))
+        if parsed.kind != JObject: continue
         var info: SessionInfo
         info.id = parsed.getOrDefault("id").getStr(extractFilename(path).replace(".json", ""))
         info.updated = parsed.getOrDefault("updated").getStr("")
@@ -88,3 +77,25 @@ proc listSessions*(hermesHome: string): seq[SessionInfo] =
         result.add(info)
       except CatchableError:
         discard
+
+proc searchSessions*(hermesHome, term: string, limit = 20): seq[SearchHit] =
+  let stored = searchStored(hermesHome, term, limit)
+  if stored.ok: return stored.data
+  let needle = term.toLowerAscii
+  var matches: seq[tuple[date: string, hit: SearchHit]]
+  for kind, path in walkDir(getSessionsDir(hermesHome)):
+    if kind != pcFile or not path.endsWith(".json"): continue
+    try:
+      let root = parseFile(path)
+      for msg in decodeMessages(root):
+        if needle in msg.content.toLowerAscii:
+          let updated = root{"updated"}.getStr
+          matches.add (sortableDate(updated), (root{"id"}.getStr(splitFile(path).name),
+            updated, excerpt(msg.content, term)))
+          break
+    except CatchableError:
+      discard
+  matches.sort(proc(a, b: tuple[date: string, hit: SearchHit]): int =
+    if a.date == b.date: cmp(a.hit.id, b.hit.id) else: cmp(b.date, a.date))
+  for i in 0..<min(limit, matches.len):
+    result.add matches[i].hit

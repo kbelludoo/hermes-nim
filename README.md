@@ -189,3 +189,11 @@ Comandos Slash disponíveis no terminal:
 ```cmd
 .\bin\hermes.exe --yolo
 ```
+
+## Fatia 2 — Sessões e busca local
+
+Use `hermes --search-sessions "termo"` para ver até 20 sessões, da mais recente
+à mais antiga, com ID, data e trecho de até 80 caracteres. O Hermes mantém os
+JSONs em `sessions/` e importa sessões antigas para `state.db` na pasta do
+Hermes. A busca usa FTS5 quando disponível e LIKE nos demais casos.
+Sem SQLite, gravação, leitura e busca continuam pelo JSON.
