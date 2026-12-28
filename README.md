@@ -96,6 +96,14 @@ Projetado especificamente para operar com consumo de memória ultra-baixo: **est
 
 ## 🚀 Como Usar
 
+### Roteador local 9router-nim
+
+Com o roteador em execução, use `.\bin\hermes.exe --router -p "oi"`.
+O Hermes envia um POST para `http://127.0.0.1:20128/v1/chat/completions`
+com o modelo `free`, sem chave e sem depender do OpenCode.
+Use `--url` e `--model` para substituir os padrões. Qualquer uma dessas
+opções desativa a detecção automática do OpenCode.
+
 ### 1. Usar com as IAs do OpenCode (Sem chaves de API):
 ```cmd
 :: Listar todos os modelos do OpenCode disponíveis no seu PC
