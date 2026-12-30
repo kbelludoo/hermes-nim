@@ -163,6 +163,9 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
 
   let toolsSchema = agent.registry.getOpenAIToolsSchema()
   var turnCount = 0
+  var iaHermes = carregarMiniIaHermes()
+  var medidasPoda: MedidasHermes
+  var podaPendente = false
   var finalAnswer = ""
   var turnToolCalls: seq[ToolCall] = @[]
   var turnToolOutputs: seq[string] = @[]
@@ -177,9 +180,11 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
       # dentro do limite 20_000..60_000 (antes fixo em 40_000).
       var contextoChars = 0
       for m in agent.messages: contextoChars += m.content.len
-      let ajuste = carregarMiniIaHermes().ajustar(MedidasHermes(
+      medidasPoda = MedidasHermes(
         memoriaMb: currentMemMB, contextoChars: contextoChars,
-        turnos: turnCount))
+        turnos: turnCount)
+      let ajuste = iaHermes.ajustar(medidasPoda)
+      podaPendente = true
       agent.pruneContextIfNeeded(
         maxChars = clamp(ajuste.podaMaxChars, 20_000, 60_000))
 
@@ -187,10 +192,18 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
     try:
       resp = agent.client.createChatCompletion(agent.messages, toolsSchema)
     except CatchableError as e:
+      # Sinal real do loop: a poda foi seguida de erro do modelo.
+      if podaPendente:
+        iaHermes.aprender(medidasPoda, saida = 0, funcionou = false)
+        podaPendente = false
       let errStr = "Error calling LLM: " & e.msg
       if onChunk != nil: onChunk(colorize(errStr & "\n", AnsiRed))
       return errStr
 
+    # Sinal real do loop: modelo respondeu depois da poda.
+    if podaPendente:
+      iaHermes.aprender(medidasPoda, saida = 0, funcionou = true)
+      podaPendente = false
     agent.totalPromptTokens += resp.promptTokens
     agent.totalCompletionTokens += resp.completionTokens
 
