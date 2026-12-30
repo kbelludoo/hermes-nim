@@ -1,5 +1,5 @@
 import std/[os, times, strutils]
-import types, utils, config, llm_client, memory, skills, cron, sessions, subagent, mbvm_native
+import types, utils, config, llm_client, memory, skills, cron, sessions, subagent, mbvm_native, mini_ia
 import tools/registry
 
 type
@@ -173,8 +173,15 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
     # Enforce memory constraint
     let currentMemMB = getResidentMemoryMB()
     if currentMemMB > agent.config.maxMemoryMB:
-      # Aggressive GC / memory trim if exceeding limit
-      agent.pruneContextIfNeeded(maxChars = 40_000)
+      # Mini IA especialista do Hermes ajusta o teto da poda
+      # dentro do limite 20_000..60_000 (antes fixo em 40_000).
+      var contextoChars = 0
+      for m in agent.messages: contextoChars += m.content.len
+      let ajuste = carregarMiniIaHermes().ajustar(MedidasHermes(
+        memoriaMb: currentMemMB, contextoChars: contextoChars,
+        turnos: turnCount))
+      agent.pruneContextIfNeeded(
+        maxChars = clamp(ajuste.podaMaxChars, 20_000, 60_000))
 
     var resp: LLMResponse
     try:
