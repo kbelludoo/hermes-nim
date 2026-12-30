@@ -197,3 +197,11 @@ Use `hermes --search-sessions "termo"` para ver até 20 sessões, da mais recent
 JSONs em `sessions/` e importa sessões antigas para `state.db` na pasta do
 Hermes. A busca usa FTS5 quando disponível e LIKE nos demais casos.
 Sem SQLite, gravação, leitura e busca continuam pelo JSON.
+
+## Mini IA especialista (1,58 bit)
+
+`src/mini_ia.nim` é uma mini IA que entende somente do Hermes: não conversa e usa só Nim. A partir de memória, tamanho do contexto, turnos, erros de ferramenta e latência do modelo, ela ajusta o teto de poda de contexto (limite 20.000–100.000 caracteres; na poda por memória alta, 20.000–60.000) e quantas mensagens manter (limite 6–20). Pesos ternários -1/0/+1 empacotados 5 por byte; sem dados, mantém o padrão atual (100.000 / 10).
+
+Log persistente: ao aprender, a mini IA anexa uma linha legível em `mini_ia.log` (`ts=<epoch> entradas=<csv normalizado> ajuste=<saída> resultado=bom|ruim pesos=<hex ternário>`), para IA ou programador ler depois; ao abrir, ela relê o log e retoma os pesos da última linha válida, sem perder o que coletou ao reiniciar. Para zerar o aprendizado, apague o `mini_ia.log` (ausente ou corrompido = pesos iniciais, sem erro).
+
+
