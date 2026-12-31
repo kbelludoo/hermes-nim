@@ -19,12 +19,20 @@ type
     description*: string
     required*: bool
 
+  ParallelKind* = enum
+    ## Read-only tools whose plain implementation may run on a worker
+    ## thread with plain-data arguments (see executeTools). pkNone
+    ## tools always run serially through their handler.
+    pkNone, pkReadFile, pkListDirectory, pkSearchFiles, pkFetchUrl,
+    pkSkillSearch, pkMbvmSlice, pkMbvmSliceBudget, pkMbvmInspect
+
   ToolDefinition* = object
     name*: string
     description*: string
     parameters*: seq[ToolParam]
     isPython*: bool
     handler*: proc(args: JsonNode): string {.closure.}
+    parallelKind*: ParallelKind
 
   AgentConfig* = object
     apiKey*: string

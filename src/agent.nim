@@ -222,13 +222,16 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
       )
       agent.messages.add(asstMsg)
 
-      # Execute each requested tool
-      for tc in resp.toolCalls:
+      # Execute the requested tools: consecutive read-only calls run
+      # in parallel, everything else stays serial in order. Results
+      # come back in the requested order, identical to serial runs.
+      let toolOutputs = agent.registry.executeTools(resp.toolCalls)
+      for idx, tc in resp.toolCalls:
         if onChunk != nil:
           let toolNotice = "\n" & colorize("► Executing tool: ", AnsiCyan) & colorize(tc.functionName, AnsiBold) & " " & colorize(tc.arguments, AnsiDim) & "\n"
           onChunk(toolNotice)
 
-        let toolOutput = agent.registry.executeTool(tc.functionName, tc.arguments)
+        let toolOutput = toolOutputs[idx]
         turnToolCalls.add(tc)
         turnToolOutputs.add(toolOutput)
 

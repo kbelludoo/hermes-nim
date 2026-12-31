@@ -98,6 +98,170 @@ proc executeTool*(reg: ToolRegistry, name: string, argsJsonStr: string): string 
   except CatchableError as e:
     return "Error executing tool '" & name & "': " & e.msg
 
+proc isReadOnlyTool*(name: string): bool =
+  ## Tools that only read (files, directories, web pages, catalogs)
+  ## and never mutate shared state, so independent calls requested
+  ## together may run in parallel. Everything else stays serial:
+  ## writes, terminal, browser, memory, cron, subagents, skill and
+  ## model lists (shared tables), queries that spawn an agent, and
+  ## execute_python. A call only actually runs in parallel when its
+  ## registered definition carries a ParallelKind (the defaults in
+  ## initDefaultTools); a custom handler under a read-only name
+  ## still runs serially through that handler.
+  name in ["read_file", "list_directory", "search_files", "fetch_url",
+           "skill_search", "mbvm_slice", "mbvm_slice_budget",
+           "mbvm_inspect"]
+
+type
+  ToolJob = object
+    # Plain data only. Worker threads must never touch the registry,
+    # its table or handler closures: under ORC those main-thread
+    # refs are not safe to copy or call from another thread. The
+    # caller extracts plain arguments on the main thread, keeps the
+    # argument strings alive until the join, and the worker reads
+    # only their bytes (no string copy, no refcount traffic) and
+    # returns its output through shared memory.
+    kind: ParallelKind
+    arg1: string
+    arg2: string
+    num1: int
+    num2: int
+    outPtr: pointer
+    outLen: int
+
+proc bytesToString(data: pointer, len: int): string =
+  result = newString(len)
+  if len > 0:
+    copyMem(addr result[0], data, len)
+
+proc runToolJob(job: ptr ToolJob) {.thread.} =
+  # Each dispatched implementation only reads files or the network
+  # with its own client/process and mutates no shared state, which
+  # is why the gcsafe cast is sound here.
+  {.cast(gcsafe).}:
+    let arg1 = bytesToString(
+      if job.arg1.len > 0: unsafeAddr job.arg1[0] else: nil, job.arg1.len)
+    let arg2 = bytesToString(
+      if job.arg2.len > 0: unsafeAddr job.arg2[0] else: nil, job.arg2.len)
+    var output: string
+    try:
+      # Same implementations and defaults as the serial handlers in
+      # initDefaultTools; keep the two in sync.
+      case job.kind
+      of pkReadFile: output = readFileTool(arg1, job.num1, job.num2)
+      of pkListDirectory: output = listDirTool(arg1)
+      of pkSearchFiles: output = searchFilesTool(arg1, arg2)
+      of pkFetchUrl: output = fetchUrlTool(arg1)
+      of pkSkillSearch: output = skillSearchTool(arg1)
+      of pkMbvmSlice: output = mbvmSliceTool(arg1, arg2, job.num1)
+      of pkMbvmSliceBudget: output = mbvmSliceBudgetTool(arg1, arg2, job.num1)
+      of pkMbvmInspect: output = mbvmInspectTool(arg1)
+      of pkNone: output = ""
+    except CatchableError as e:
+      let name = case job.kind
+        of pkReadFile: "read_file"
+        of pkListDirectory: "list_directory"
+        of pkSearchFiles: "search_files"
+        of pkFetchUrl: "fetch_url"
+        of pkSkillSearch: "skill_search"
+        of pkMbvmSlice: "mbvm_slice"
+        of pkMbvmSliceBudget: "mbvm_slice_budget"
+        of pkMbvmInspect: "mbvm_inspect"
+        of pkNone: ""
+      output = "Error executing tool '" & name & "': " & e.msg
+    if output.len > 0:
+      job.outPtr = allocShared(output.len)
+      copyMem(job.outPtr, unsafeAddr output[0], output.len)
+      job.outLen = output.len
+
+const MaxParallelReads = 8
+
+proc planParallelJob(reg: ToolRegistry, tc: ToolCall,
+                     job: var ToolJob): bool =
+  ## True when this call may run on a worker thread, with its plain
+  ## arguments extracted into `job` on the main thread. False means
+  ## the caller runs it serially with executeTool, which reproduces
+  ## the exact same errors (unknown tool, invalid JSON, Python lock)
+  ## and handler behavior.
+  if not isReadOnlyTool(tc.functionName) or
+     not reg.tools.hasKey(tc.functionName):
+    return false
+  let kind = reg.tools[tc.functionName].parallelKind
+  if kind == pkNone:
+    return false
+  var argsNode = newJObject()
+  if tc.arguments.strip().len > 0:
+    try:
+      argsNode = parseJson(tc.arguments)
+    except CatchableError:
+      return false
+  job = ToolJob(kind: kind)
+  # Argument names and defaults mirror the serial handlers in
+  # initDefaultTools; keep the two in sync.
+  case kind
+  of pkReadFile:
+    job.arg1 = argsNode.getOrDefault("path").getStr("")
+    job.num1 = argsNode.getOrDefault("start_line").getInt(1)
+    job.num2 = argsNode.getOrDefault("end_line").getInt(0)
+  of pkListDirectory:
+    job.arg1 = argsNode.getOrDefault("path").getStr(".")
+  of pkSearchFiles:
+    job.arg1 = argsNode.getOrDefault("path").getStr(".")
+    job.arg2 = argsNode.getOrDefault("query").getStr("")
+  of pkFetchUrl:
+    job.arg1 = argsNode.getOrDefault("url").getStr("")
+  of pkSkillSearch:
+    job.arg1 = argsNode.getOrDefault("query").getStr("")
+  of pkMbvmSlice:
+    job.arg1 = argsNode.getOrDefault("target_path").getStr(".")
+    job.arg2 = argsNode.getOrDefault("symbol").getStr("")
+    job.num1 = argsNode.getOrDefault("depth").getInt(1)
+  of pkMbvmSliceBudget:
+    job.arg1 = argsNode.getOrDefault("target_path").getStr(".")
+    job.arg2 = argsNode.getOrDefault("symbol").getStr("")
+    job.num1 = argsNode.getOrDefault("budget_tokens").getInt(500)
+  of pkMbvmInspect:
+    job.arg1 = argsNode.getOrDefault("target_path").getStr("")
+  of pkNone:
+    return false
+  true
+
+proc executeTools*(reg: ToolRegistry, calls: seq[ToolCall]): seq[string] =
+  ## Execute one model turn of tool calls, preserving the requested
+  ## order in the results. Consecutive read-only calls run in
+  ## parallel (at most MaxParallelReads at a time); any other call is
+  ## a barrier that runs alone, in order, after the reads before it
+  ## have finished and before the reads after it start. Outputs are
+  ## identical to running every call serially with executeTool.
+  result = newSeq[string](calls.len)
+  var jobs = newSeq[ToolJob](calls.len)
+  var parallel = newSeq[bool](calls.len)
+  for i, tc in calls:
+    parallel[i] = reg.planParallelJob(tc, jobs[i])
+  var i = 0
+  while i < calls.len:
+    if not parallel[i]:
+      result[i] = reg.executeTool(calls[i].functionName, calls[i].arguments)
+      inc i
+      continue
+    var j = i
+    while j < calls.len and parallel[j] and j - i < MaxParallelReads:
+      inc j
+    if j - i == 1:
+      result[i] = reg.executeTool(calls[i].functionName, calls[i].arguments)
+    else:
+      var threads = newSeq[Thread[ptr ToolJob]](j - i)
+      for k in i ..< j:
+        createThread(threads[k - i], runToolJob, addr jobs[k])
+      for k in i ..< j:
+        joinThread(threads[k - i])
+        if jobs[k].outLen > 0:
+          result[k] = bytesToString(jobs[k].outPtr, jobs[k].outLen)
+          deallocShared(jobs[k].outPtr)
+          jobs[k].outPtr = nil
+          jobs[k].outLen = 0
+    i = j
+
 proc initDefaultTools*(reg: ToolRegistry) =
   # 1. terminal / bash
   let isYolo = reg.yoloMode
@@ -613,3 +777,21 @@ proc initDefaultTools*(reg: ToolRegistry) =
       let ofile = args.getOrDefault("output_file").getStr("codebase.mbvm8k2")
       return mbvmBuildTool(dp, ofile)
   ))
+
+  # Read-only defaults that may run in parallel in executeTools.
+  # Only these plain implementations are dispatched to worker
+  # threads; every other tool (and any later custom registration
+  # under one of these names, whose parallelKind defaults to
+  # pkNone) runs serially through its handler.
+  for (name, kind) in [("read_file", pkReadFile),
+                       ("list_directory", pkListDirectory),
+                       ("search_files", pkSearchFiles),
+                       ("fetch_url", pkFetchUrl),
+                       ("skill_search", pkSkillSearch),
+                       ("mbvm_slice", pkMbvmSlice),
+                       ("mbvm_slice_budget", pkMbvmSliceBudget),
+                       ("mbvm_inspect", pkMbvmInspect)]:
+    if reg.tools.hasKey(name):
+      var def = reg.tools[name]
+      def.parallelKind = kind
+      reg.tools[name] = def
