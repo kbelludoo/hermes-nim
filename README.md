@@ -202,6 +202,21 @@ Sem SQLite, gravação, leitura e busca continuam pelo JSON.
 
 `src/mini_ia.nim` é uma mini IA que entende somente do Hermes: não conversa e usa só Nim. A partir de memória, tamanho do contexto, turnos, erros de ferramenta e latência do modelo, ela ajusta o teto de poda de contexto (limite 20.000–100.000 caracteres; na poda por memória alta, 20.000–60.000) e quantas mensagens manter (limite 6–20). Pesos ternários -1/0/+1 empacotados 5 por byte; sem dados, mantém o padrão atual (100.000 / 10).
 
-Log persistente: ao aprender, a mini IA anexa uma linha legível em `mini_ia.log` (`ts=<epoch> entradas=<csv normalizado> ajuste=<saída> resultado=bom|ruim pesos=<hex ternário>`), para IA ou programador ler depois; ao abrir, ela relê o log e retoma os pesos da última linha válida, sem perder o que coletou ao reiniciar. Para zerar o aprendizado, apague o `mini_ia.log` (ausente ou corrompido = pesos iniciais, sem erro). Aprendizado ligado no loop: quando a poda por memória alta acontece, a resposta ou o erro do modelo em seguida vira o sinal gravado no log.
+**Coleta automática no loop:** cada chamada ao modelo registra um evento JSONL
+schema 1 em `<hermesHome>/mini_ia.observations.jsonl`, mesmo sem pressão de memória.
+São registrados apenas RSS (nulo se indisponível), turno, caracteres antes/depois
+da possível poda no loop, limite sugerido (nulo sem pressão), redução efetiva,
+latência e se a chamada retornou ou lançou erro. Não inclui texto, URLs,
+modelo, sessão, ferramentas ou credenciais. O log é local, limitado a 16 MiB,
+sem apagar histórico; falhas de log não impedem o agente de funcionar.
+A escrita é serializada dentro do processo; múltiplos processos independentes
+devem usar diretórios distintos. A poda inicial normal continua igual.
+
+A resposta do modelo não prova qualidade nem benefício causal da poda:
+`reward=null` sempre. O loop usa pesos padrão em vez dos pesos antigos
+treinados com esse sinal ambíguo. O antigo `mini_ia.log` permanece intacto;
+a API explícita de aprendizagem continua disponível para experimentos com
+resultado validado. O ajuste de mensagens é apenas sugerido pela mini IA,
+não aplicado no loop atual.
 
 
