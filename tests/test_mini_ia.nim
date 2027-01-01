@@ -44,13 +44,13 @@ suite "mini IA Hermes":
     writeFile(log, conteudo & "linha corrompida pesos=zz\n")
     check carregarMiniIaHermes(log).pesos == ia.pesos
     removeFile(log)
-  test "loop ligado: poda seguida de resposta grava log":
+  test "API explicita de treino persiste resultado informado":
     let log = getTempDir() / "mini_ia_loop_hermes.log"
     removeFile(log)
     var ia = carregarMiniIaHermes(log)
     let m = MedidasHermes(memoriaMb: 50.0, contextoChars: 100_000, turnos: 30)
-    discard ia.ajustar(m)  # mesmo caminho do agent.nim na poda
-    ia.aprender(m, saida = 0, funcionou = true)  # modelo respondeu
+    discard ia.ajustar(m)  # exercita a API, nao o loop real
+    ia.aprender(m, saida = 0, funcionou = true)  # rotulo fornecido pelo teste
     let conteudo = readFile(log)
     check conteudo.contains("ajuste=0")
     check conteudo.contains("resultado=bom")

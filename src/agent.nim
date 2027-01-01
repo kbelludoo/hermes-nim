@@ -1,4 +1,4 @@
-import std/[os, times, strutils]
+import std/[os, times, strutils, monotimes]
 import types, utils, config, llm_client, memory, skills, cron, sessions, subagent, mbvm_native, mini_ia
 import tools/registry
 
@@ -16,7 +16,8 @@ type
     totalPromptTokens*: int
     totalCompletionTokens*: int
 
-proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: string) = nil): string
+proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: string) = nil,
+                      transport: Transport = nil): string
 
 proc newAIAgent*(config: AgentConfig, existingSessionId: string = "", initialMessages: seq[Message] = @[]): AIAgent =
   new(result)
@@ -143,7 +144,8 @@ proc pruneContextIfNeeded*(agent: AIAgent, maxChars: int = 100_000) =
 
   agent.messages = pruned
 
-proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: string) = nil): string =
+proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: string) = nil,
+                      transport: Transport = nil): string =
   # 1. Native MBVM-DB Auto-Slicing (Invisible Context Injection in Pure Nim)
   let relevantSlice = agent.graph.extractSlice(userInput, maxDepth = 2)
   if relevantSlice.len > 0:
@@ -163,9 +165,7 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
 
   let toolsSchema = agent.registry.getOpenAIToolsSchema()
   var turnCount = 0
-  var iaHermes = carregarMiniIaHermes()
-  var medidasPoda: MedidasHermes
-  var podaPendente = false
+  let iaHermes = novaMiniIaHermes() # pesos sem recompensas inferidas
   var finalAnswer = ""
   var turnToolCalls: seq[ToolCall] = @[]
   var turnToolOutputs: seq[string] = @[]
@@ -173,37 +173,37 @@ proc runConversation*(agent: AIAgent, userInput: string, onChunk: proc(text: str
   while turnCount < agent.config.maxTurns:
     inc(turnCount)
     
-    # Enforce memory constraint
+    # Observe every real model call, even if no pruning is necessary.
     let currentMemMB = getResidentMemoryMB()
-    if currentMemMB > agent.config.maxMemoryMB:
-      # Mini IA especialista do Hermes ajusta o teto da poda
-      # dentro do limite 20_000..60_000 (antes fixo em 40_000).
-      var contextoChars = 0
-      for m in agent.messages: contextoChars += m.content.len
-      medidasPoda = MedidasHermes(
-        memoriaMb: currentMemMB, contextoChars: contextoChars,
-        turnos: turnCount)
-      let ajuste = iaHermes.ajustar(medidasPoda)
-      podaPendente = true
-      agent.pruneContextIfNeeded(
-        maxChars = clamp(ajuste.podaMaxChars, 20_000, 60_000))
+    let pressure = currentMemMB > agent.config.maxMemoryMB
+    var charsBefore = 0
+    for m in agent.messages: charsBefore += m.content.len
+    let medidas = MedidasHermes(memoriaMb: currentMemMB,
+      contextoChars: charsBefore, turnos: turnCount)
+    var cap = 0
+    if pressure:
+      let ajuste = iaHermes.ajustar(medidas)
+      cap = clamp(ajuste.podaMaxChars, 20_000, 60_000)
+      agent.pruneContextIfNeeded(maxChars = cap)
+    var charsAfter = 0
+    for m in agent.messages: charsAfter += m.content.len
+    let started = getMonoTime()
 
     var resp: LLMResponse
     try:
-      resp = agent.client.createChatCompletion(agent.messages, toolsSchema)
+      resp = if transport == nil:
+        agent.client.createChatCompletion(agent.messages, toolsSchema)
+      else:
+        agent.client.createChatCompletion(agent.messages, toolsSchema, transport)
     except CatchableError as e:
-      # Sinal real do loop: a poda foi seguida de erro do modelo.
-      if podaPendente:
-        iaHermes.aprender(medidasPoda, saida = 0, funcionou = false)
-        podaPendente = false
+      registrarObservacaoHermes(agent.config.hermesHome, medidas, pressure,
+        cap, charsAfter, (getMonoTime() - started).inMilliseconds, false)
       let errStr = "Error calling LLM: " & e.msg
       if onChunk != nil: onChunk(colorize(errStr & "\n", AnsiRed))
       return errStr
 
-    # Sinal real do loop: modelo respondeu depois da poda.
-    if podaPendente:
-      iaHermes.aprender(medidasPoda, saida = 0, funcionou = true)
-      podaPendente = false
+    registrarObservacaoHermes(agent.config.hermesHome, medidas, pressure,
+      cap, charsAfter, (getMonoTime() - started).inMilliseconds, true)
     agent.totalPromptTokens += resp.promptTokens
     agent.totalCompletionTokens += resp.completionTokens
 

@@ -6,7 +6,11 @@
 ## Python. Pesos ternarios -1/0/+1 (1,58 bit), 5 por byte.
 import std/math
 when not defined(js):
-  import std/[os, strutils, times]
+  import std/[os, strutils, times, json]
+  when compileOption("threads"):
+    import std/locks
+    var observationLock: Lock
+    initLock(observationLock)
 
 const Entradas = 5
 const Saidas = 2
@@ -159,4 +163,41 @@ else:
             result.pesos[s][e] = pesos[k]
             inc k
     except CatchableError:
+      discard
+
+
+when not defined(js):
+  proc registrarObservacaoHermes*(home: string, m: MedidasHermes,
+      pressure: bool, cap, charsAfter: int, latencyMs: int64,
+      llmReturned: bool) =
+    ## The request returning does not measure answer quality or a causal
+    ## benefit from pruning. No reward is assigned, even when bytes fell.
+    if home.len == 0: return
+    let reduced = pressure and charsAfter < m.contextoChars
+    let event = %*{
+      "schema": 1, "project": "hermes-nim", "event": "model_observation",
+      "ts": epochTime(), "turn": m.turnos,
+      "memory_mb": (if m.memoriaMb > 0: %m.memoriaMb else: newJNull()),
+      "chars_before": m.contextoChars, "chars_after": charsAfter,
+      "pressure": pressure, "suggested_cap": (if pressure: %cap else: newJNull()),
+      "pruning_applied": reduced, "action_applied": reduced,
+      "latency_ms": latencyMs.float, "llm_returned": llmReturned,
+      "reward": newJNull()
+    }
+    let line = $event & "\n"
+    const MaxLogBytes = 16 * 1024 * 1024
+    when compileOption("threads"):
+      acquire(observationLock)
+      defer: release(observationLock)
+    try:
+      createDir(home)
+      let path = home / "mini_ia.observations.jsonl"
+      if symlinkExists(path) or dirExists(path): return
+      let size = if fileExists(path): getFileSize(path) else: 0
+      if size > MaxLogBytes - line.len: return
+      var f: File
+      if open(f, path, fmAppend):
+        defer: f.close()
+        f.write(line)
+    except IOError, OSError:
       discard
